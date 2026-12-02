@@ -200,3 +200,4 @@ alter table public.lgt_claims
   add column if not exists sold_serial text,
   add column if not exists trade_brand text,
   add column if not exists trade_serial text;
+grant update (sold_model, sold_serial, trade_brand, trade_serial) on public.lgt_claims to authenticated;
