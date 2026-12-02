@@ -193,3 +193,10 @@ $$;
 revoke all on function public.lgt_normalize_husqvarna_claim() from public, anon, authenticated;
 create trigger lgt_normalize_husqvarna_claim_before_insert before insert on public.lgt_claims
 for each row execute function public.lgt_normalize_husqvarna_claim();
+
+
+alter table public.lgt_claims
+  add column if not exists sold_model text,
+  add column if not exists sold_serial text,
+  add column if not exists trade_brand text,
+  add column if not exists trade_serial text;
