@@ -71,11 +71,12 @@ export function originalInvoiceDate(page,title) {
 
 export function detectReferences(page,heading){
   const text=page.rows.map(rowText).join('\n');
-  const rapport=text.match(/\bRapport[\s\-–]*(?:Nr\.?|nummer)\s*:?\s*(\d{3,10})\b/i)?.[1]||'';
+  const rapportNumbers = new Set(Array.from(text.matchAll(/\bRapport[\s\-–]*(?:Nr\.?|nummer)\s*:?\s*(\d{3,10})\b/gi), match => match[1]));
+  const rapport = rapportNumbers.values().next().value || '';
   const delivery=text.match(/\bLieferschein[\s\-–]*(?:Nr\.?|nummer)\s*:?\s*(\d{3,10})\b/i)?.[1]||'';
   const customerNo=text.match(/\bKunden[\s\-–]*(?:nummer|Nr\.?)\s*:?\s*(\d+)\b/i)?.[1]||'';
   const report=rapport||delivery||heading?.number||'';
-  const referenceConflict=Boolean(heading?.number&&report&&heading.number!==report);
+  const referenceConflict = rapportNumbers.size > 1 || (!rapport && Boolean(heading?.number && delivery && heading.number !== delivery));
   const machine=(text.match(/^Maschine\s*:?\s*(.+)$/im)?.[1]||'').split(/\s+Kontrollschild\s*:/i)[0].trim();
   return {report,customerNo,machine,referenceConflict,referenceType:rapport?'Rapport-Nr.':delivery?'Lieferschein-Nr.':'Dokumentnummer'};
 }
