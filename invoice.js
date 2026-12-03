@@ -1,4 +1,4 @@
-import { parseMoney, parseVatBps, recalculate, formatMoney, chDate, sourceRoundingAllowed } from './money.js?v=20261125-import4';
+import { parseMoney, parseVatBps, recalculate, formatMoney, chDate, sourceRoundingAllowed } from './money.js?v=20261203-eintausch';
 const PDFJS_VERSION = '6.5.438';
 let pdfjs;
 async function getPdfJs() {
@@ -187,13 +187,13 @@ export function findTradeSlot(analysis) {
   const idx=analysis.summaryIdx, summaryPage=analysis.pages[idx], sumY=analysis.summary.rowSum.y;
   const priced=row=>row.items.some(i=>i.transform[4]>summaryPage.width*.72&&/^-?\d[\d’',.]*[.,]\d{2}$/.test(normalize(i.str))) &&
     row.items.some(i=>i.transform[4]<summaryPage.width*.48 && normalize(i.str));
-  const hasArticles=summaryPage.rows.some(r=>r.y>sumY+3&&priced(r));
   let pageIndex=idx, p=summaryPage, boundary=sumY;
-  if(!hasArticles && idx>0){
-    pageIndex=idx-1;p=analysis.pages[pageIndex];
-    const foot=p.rows.find(r=>/Seite\s*\d+\s*von\s*\d+/i.test(rowText(r)));
-    boundary=foot?.y??35;
+  while(!p.rows.some(row=>row.y>boundary+3 && priced(row)) && pageIndex>0){
+    p=analysis.pages[--pageIndex];
+    const footer=p.rows.find(row=>footerRow(row));
+    boundary=footer?.y??35;
   }
+  if(!p.rows.some(row=>row.y>boundary+3 && priced(row))) throw new Error('Keine bepreiste Artikelposition vor der Summe erkannt.');
   const articleRows=p.rows.filter(r=>r.y>boundary+3);
   const last=articleRows.at(-1);
   if(!last)throw new Error('Keine Artikelposition vor der Summenzeile erkannt.');
@@ -212,6 +212,42 @@ function paintTradeRow(ctx,analysis,scale,discountNet,slot) {
   putText(ctx,slot.unitRight*scale,base,formatMoney(-discountNet,''),font,'#161616','right');
   putText(ctx,slot.totalRight*scale,base,formatMoney(-discountNet,''),font,'#161616','right');
 }
+const footerRow=row=>/^Seite\s+\d+\s+von\s+\d+$/i.test(rowText(row));
+const paymentNote=row=>/^Bitte verwenden Sie zur Zahlung nur den beigelegten Einzahlungsschein[.!]?$/i.test(rowText(row));
+function rowBox(row,height,scale){
+  const x=Math.min(...row.items.map(i=>i.transform[4]));
+  const end=Math.max(...row.items.map(i=>i.transform[4]+i.width));
+  const font=Math.max(...row.items.map(i=>i.height||10));
+  return [(x-1)*scale,(height-row.y-font*1.2)*scale,(end-x+2)*scale,(font*1.55)*scale];
+}
+// The Access ERP embeds its payment slip as a single wide image below the payment note.
+async function paymentSlip(page){
+  const ops=await page.page.getOperatorList(), {OPS}=await getPdfJs();
+  const candidates=[];
+  for(let i=0;i<ops.fnArray.length;i++){
+    if(ops.fnArray[i]!==OPS.paintImageXObject)continue;
+    let j=i-1;
+    if(ops.fnArray[j]===OPS.dependency)j--;
+    if(ops.fnArray[j]!==OPS.transform)continue;
+    const [w,b,c,h,x,y]=ops.argsArray[j];
+    if(b===0 && c===0 && x>=0 && y>=0 && x+w<=page.width+1 &&
+        w>page.width*.85 && y+h<page.height*.48 && w/h>1.8 && w/h<2.1)candidates.push(i);
+  }
+  if(candidates.length!==1)throw new Error('QR-Zahlteil in dieser Vorlage nicht eindeutig erkannt. Bitte eine Vorlage ohne Zahlteil verwenden.');
+  return candidates[0];
+}
+async function emptyIntermediate(page){
+  if(!page.rows.every(footerRow))return false;
+  const scale=1, canvas=document.createElement('canvas');
+  canvas.width=Math.ceil(page.width);canvas.height=Math.ceil(page.height);
+  const ctx=canvas.getContext('2d');
+  await page.page.render({canvasContext:ctx,viewport:page.page.getViewport({scale})}).promise;
+  ctx.fillStyle='#fff';
+  for(const row of page.rows)ctx.fillRect(...rowBox(row,page.height,scale));
+  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+  for(let i=0;i<pixels.length;i+=4)if(Math.min(pixels[i],pixels[i+1],pixels[i+2])<250)return false;
+  return true;
+}
 export async function renderInvoicePdf(analysis,opts) {
   const {PDFDocument}=window.PDFLib??{};
   if(!PDFDocument) throw new Error('PDF-Bibliothek nicht geladen. Bitte Seite neu laden.');
@@ -224,13 +260,31 @@ export async function renderInvoicePdf(analysis,opts) {
   const calc=recalculate({...analysis.summary,tradeGross:opts.tradeGross,vatBps:analysis.summary.vatBps});
   if(!sourceRoundingAllowed(calc)) throw new Error(`Originalsummen weichen um ${formatMoney(calc.sourceDifference)} ab (über CHF 0.05). Bitte ERP-Export prüfen.`);
   const tradeSlot=opts.tradeGross>0?findTradeSlot(analysis):null;
+  const notes=analysis.pages.map(p=>p.rows.find(paymentNote));
+  if(opts.tradeGross>0 && notes.some(Boolean) && !opts.proof)throw new Error('Der QR-Zahlteil enthält den bisherigen Betrag. Für den Lieferanten bitte «Husqvarna-Nachweis» wählen. Für eine Kundenrechnung bitte den aktualisierten Zahlteil aus dem ERP verwenden.');
+  const omit=new Set();
+  if(opts.proof){
+    for(let i=1;i<analysis.summaryIdx;i++)if(i!==tradeSlot?.pageIndex && await emptyIntermediate(analysis.pages[i]))omit.add(i);
+  }
   const doc=await PDFDocument.create();
   for(let i=0;i<analysis.pages.length;i++){
+    if(omit.has(i))continue;
     const p=analysis.pages[i],scale=3.5; // ca. 252 dpi; Originalseiten bleiben im Erscheinungsbild erhalten.
     const viewport=p.page.getViewport({scale});
     const canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
     const ctx=canvas.getContext('2d',{alpha:false});ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
-    await p.page.render({canvasContext:ctx,viewport}).promise;
+    const skip=opts.proof && notes[i]?await paymentSlip(p):null;
+    await p.page.render({canvasContext:ctx,viewport,operationsFilter:skip===null?undefined:index=>index!==skip}).promise;
+    ctx.fillStyle='#fff';
+    if(skip!==null)ctx.fillRect(...rowBox(notes[i],p.height,scale));
+    if(omit.size){
+      const footer=p.rows.find(footerRow);
+      if(footer){
+        ctx.fillRect(...rowBox(footer,p.height,scale));
+        putText(ctx,footer.items[0].transform[4]*scale,(p.height-footer.y)*scale,
+          'Seite '+(doc.getPageCount()+1)+' von '+(analysis.pages.length-omit.size),(footer.items[0].height||10)*scale);
+      }
+    }
     if(i===0) paintTitle(ctx,analysis,scale,opts.number,opts.date);
     if(tradeSlot && i===tradeSlot.pageIndex) paintTradeRow(ctx,analysis,scale,calc.discountNet,tradeSlot);
     if(opts.tradeGross>0 && i===analysis.summaryIdx) paintSummary(ctx,analysis,scale,{...calc,vatBps:analysis.summary.vatBps});

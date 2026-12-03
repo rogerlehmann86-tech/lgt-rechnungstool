@@ -1,5 +1,5 @@
-import { swissDate, chDate, parseMoney, formatMoney, recalculate, sourceRoundingAllowed, husqvarnaRefund } from './money.js?v=20261125-import4';
-import { analyzePdf, renderInvoicePdf, invoiceFilename } from './invoice.js?v=20261125-import4';
+import { swissDate, chDate, parseMoney, formatMoney, recalculate, sourceRoundingAllowed, husqvarnaRefund } from './money.js?v=20261203-eintausch';
+import { analyzePdf, renderInvoicePdf, invoiceFilename } from './invoice.js?v=20261203-eintausch';
 
 const cfg=window.LGT_CONFIG||{};
 let supabase=null, user=null, authorized=false, invoices=[],claims=[];
@@ -176,12 +176,13 @@ async function checkCustomer(){
 }
 function createFields(){
   const s=analysis.summary;
-  return `<div class="divider"></div><p class="helper">Erkannter Dokumenttyp: <strong>${esc(analysis.documentType||"Nicht erkannt")}</strong></p><div class="form-grid"><label>Rechnungsnummer (= ${esc(analysis.referenceType||'ERP-Referenz')})<input id="invoice-number" value="${esc(analysis.report)}" readonly></label><label>Rechnungsdatum<input id="invoice-date" type="date" value="${esc(analysis.existingDate||swissDate())}" required></label>
+  return `<div class="divider"></div><p class="helper">Erkannter Dokumenttyp: <strong>${esc(analysis.documentType||"Nicht erkannt")}</strong></p><div class="form-grid"><label>Rechnungsnummer (= ${esc(analysis.referenceType||'ERP-Referenz')})<input id="invoice-number" value="${esc(analysis.report)}" readonly></label><label>Rechnungsdatum<input id="invoice-date" type="date" value="${esc(swissDate())}" required></label>
     <label class="full">Kundenname <small>(aus Kundenstamm, bei Bedarf korrigieren)</small><input id="customer-name" value="${esc(analysis.customer)}" placeholder="Vorname Nachname" required></label>
     <label>Kundennummer<input id="customer-number" value="${esc(analysis.customerNo)}"></label><label>Mehrwertsteuer<input value="${s?(s.vatBps/100).toFixed(2)+'%':'Nicht erkannt'}" disabled></label>
     <div class="full helper" id="customer-match" aria-live="polite"></div><label class="full">Maschine<input id="machine" value="${esc(analysis.machine)}"></label>
   </div><div class="divider"></div><h3>Eintausch und Herstellerprämie</h3>
   ${analysis.standaloneTrade?`<div class="notice warning">Im ERP ist bereits eine eigenständige <strong>Eintausch</strong>-Position enthalten. Ein zusätzlicher Abzug ist standardmässig gesperrt.</div>`:''}
+  <label class="toggle"><input type="checkbox" id="proof"><span>Husqvarna-Nachweis (erkannten ERP-QR-Zahlteil und Zahlungshinweis entfernen)</span></label>
   <label class="toggle"><input type="checkbox" id="contained" ${analysis.standaloneTrade?'checked':''}><span>Nur Rechnung / Eintausch bereits enthalten (kein zusätzlicher Abzug)</span></label>
   <div class="form-grid"><label>Zusätzlicher Eintausch inkl. MwSt. (CHF)<input id="trade-gross" inputmode="decimal" value="0.00" ${analysis.standaloneTrade?'disabled':''}></label><label>Kunden-Eintauschprämie (CHF inkl. MwSt.)<input id="premium-gross" inputmode="decimal" value="${(analysis.premiumGross/100).toFixed(2)}"><small>Volle Prämie gemäss ERP, nicht nochmals abziehen.</small></label><label class="full">Husqvarna-Rückforderung (50 %)<input id="refund-display" value="${esc(amt(husqvarnaRefund(analysis.premiumGross)))}" readonly><small>Dieser Betrag wird als offene Forderung gespeichert.</small></label></div>
   ${analysis.premiumUnresolved?'<div class="notice warning">Eintauschprämie im PDF vorhanden, Bruttobetrag nicht vollständig erkannt. Bitte Prämienbetrag manuell kontrollieren und ergänzen.</div>':analysis.premiumFound?'<p class="helper">Kunden-Eintauschprämie automatisch erkannt: '+amt(analysis.premiumGross)+'</p>':''}
@@ -229,14 +230,14 @@ function getCreateValues(){
   if(!/^\d{4}-\d\d-\d\d$/.test(date)||Number.isNaN(new Date(date+'T12:00:00').getTime()))throw new Error('Rechnungsdatum fehlt oder ist ungültig.');
   if(premium<0)throw new Error('Prämienbetrag darf nicht negativ sein.');
   if(!sourceRoundingAllowed(calc))throw new Error('Originalsummen weichen um mehr als CHF 0.05 ab. Bitte ERP-Export prüfen.');
-  return {number,customer,date,customerNo,machine,premium,refund:husqvarnaRefund(premium),calc};
+  return {number,customer,date,customerNo,machine,premium,proof:$('#proof').checked,refund:husqvarnaRefund(premium),calc};
 }
 async function makePreview(){
   await customerLookup;
   const vals=getCreateValues();
   const button=$('#make-preview');setBusy(button,true,'PDF wird geprüft …');
   try{
-    const result=await renderInvoicePdf(analysis,{number:vals.number,date:vals.date,tradeGross:vals.calc.tradeGross});
+    const result=await renderInvoicePdf(analysis,{number:vals.number,date:vals.date,proof:vals.proof,tradeGross:vals.calc.tradeGross});
     issued={pdfBytes:result.bytes,vals,filename:invoiceFilename(vals.number,vals.customer)};
     if(pdfUrl)URL.revokeObjectURL(pdfUrl);
     pdfUrl=URL.createObjectURL(new Blob([result.bytes],{type:'application/pdf'}));
@@ -411,6 +412,7 @@ document.addEventListener('submit',async e=>{
 });
 document.addEventListener('change',async e=>{
   if(e.target.id==='pdf-file'){try{await loadFile(e.target.files[0]);}catch(error){alertBox(error.message,'error');}return;}
+  if(e.target.id==='proof'){resetPreview();return;}
   if(e.target.id==='contained'){const trade=$('#trade-gross');trade.disabled=e.target.checked;if(e.target.checked)trade.value='0.00';resetPreview();$('#calc-panel').innerHTML=renderCalculation();return;}
   if(['invoice-date','trade-gross','customer-name','customer-number','machine','premium-gross'].includes(e.target.id)){
     resetPreview();if(analysis)$('#calc-panel').innerHTML=renderCalculation();if(e.target.id==='customer-number')refreshCustomer();return;

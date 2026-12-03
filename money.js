@@ -33,18 +33,13 @@ export function recalculate({originalNet, originalVat, originalTotal, tradeGross
   for (const n of [originalNet,originalVat,originalTotal,tradeGross,vatBps]) if (!Number.isSafeInteger(n)) throw new Error('Ungültige Rechnungsdaten.');
   if (tradeGross < 0) throw new Error('Der Eintauschbetrag muss positiv sein.');
   if (tradeGross === 0) return {discountNet:0,net:originalNet,vat:originalVat,total:originalTotal, effectiveGross:0,roundingDifference:0,sourceDifference:originalTotal-originalNet-originalVat};
-  const baseDiscount = roundDivide(tradeGross * 10000, 10000 + vatBps);
-  const candidates = [...new Set([baseDiscount, baseDiscount - 1, baseDiscount + 1, baseDiscount - 2, baseDiscount + 2])].filter(x=>x>=0);
-  const possibilities = candidates.map(discountNet => {
-    const net = originalNet - discountNet;
-    const vat = roundDivide(net * vatBps, 10000);
-    const total = net + vat;
-    return {discountNet, net, vat, total, effectiveGross: originalTotal - total,
-      remainder: originalTotal - originalNet - originalVat};
-  });
-  const chosen = possibilities.find(p => p.effectiveGross === tradeGross) ?? possibilities[0];
-  return {...chosen, roundingDifference: chosen.effectiveGross - tradeGross,
-    sourceDifference: originalTotal - originalNet - originalVat};
+  const discountNet = roundDivide(tradeGross * 10000, 10000 + vatBps);
+  const net = originalNet - discountNet;
+  const vat = roundDivide(net * vatBps, 10000);
+  const total = net + vat;
+  const effectiveGross = originalTotal - total;
+  return {discountNet, net, vat, total, effectiveGross, roundingDifference:effectiveGross-tradeGross,
+    sourceDifference:originalTotal-originalNet-originalVat};
 }
 export function swissDate(date = new Date()) {
   const dateParts = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);
@@ -61,3 +56,4 @@ export function husqvarnaRefund(customerPremiumGross) {
   if (!Number.isSafeInteger(customerPremiumGross) || customerPremiumGross < 0) throw new Error('Ungültige Kundenprämie.');
   return roundDivide(customerPremiumGross,2);
 }
+
