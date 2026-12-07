@@ -73,7 +73,8 @@ function renderLogin(){
   if(user&&!authorized){screen.innerHTML=`<div class="panel centered"><h2>Zugriff noch nicht freigeschaltet</h2><p>${esc(user.email)} ist angemeldet, aber noch nicht in <code>lgt_staff</code> hinterlegt. Ein Administrator muss diesen Benutzer freischalten.</p><button id="auth-signout" class="btn ghost">Abmelden</button></div>`;return;}
   screen.innerHTML=`<div class="panel login-card"><p class="eyebrow">Geschützter Bereich</p><h2>Bei LGT anmelden</h2><p>Rechnungen und Kundenangaben sind nur für freigeschaltete Mitarbeitende sichtbar.</p><form id="login-form" class="form-stack"><label>E-Mail<input name="email" type="email" autocomplete="email" required placeholder="name@lehmann-gt.ch"></label><label>Passwort<input name="password" type="password" autocomplete="current-password" required minlength="6"></label><button class="btn primary" type="submit">Anmelden</button></form></div>`;
 }
-function stats(){const outstanding=claims.reduce((a,c)=>a+Math.max(0,(c.claimed_amount_cents||0)-(c.received_amount_cents||0)),0);
+function openBalance(c){return c.status==='paid'?0:Math.max(0,c.claimed_amount_cents-c.received_amount_cents);}
+function stats(){const outstanding=claims.reduce((a,c)=>a+openBalance(c),0);
   return [{n:invoices.length,l:'Erstellte Rechnungen',s:'Im Archiv erfasst'},{n:claims.filter(c=>c.status==='open').length,l:'Offene Prämien',s:'Noch nicht eingefordert'},{n:amt(outstanding),l:'Ausstehender Betrag',s:'Husqvarna-Rückvergütungen'},{n:claims.filter(c=>c.status==='paid').length,l:'Erhaltene Prämien',s:'Abgeschlossene Fälle'}];}
 function invoiceTable(items){
   if(!items.length)return empty('Noch keine Rechnungen vorhanden');
@@ -90,8 +91,8 @@ function renderDashboard(){
 function renderInvoices(){screen.innerHTML=`<div class="panel"><div class="panel-head"><div><h2>Rechnungsarchiv</h2><p>Einmalige Rapportnummer = Rechnungsnummer. Original und definitive PDF-Datei werden geschützt abgelegt.</p></div><label class="search"><span>⌕</span><input id="invoice-search" placeholder="Nummer, Kunde, Maschine suchen" aria-label="Rechnungen durchsuchen"></label></div><div id="invoice-results">${invoiceTable(invoices)}</div></div>`;}
 function renderClaims(){
   const outstanding=claims.filter(c=>c.status!=='paid');
-  screen.innerHTML=`<div class="intro"><div><h2>Husqvarna-Eintauschprämien</h2><p>Husqvarna erstattet 50 % der Kunden-Eintauschprämie inkl. MwSt. Einforderung und Zahlungseingang separat verfolgen.</p></div><div class="amount-large">${amt(outstanding.reduce((a,c)=>a+Math.max(0,(c.claimed_amount_cents||0)-(c.received_amount_cents||0)),0))}<small>Noch offen</small></div></div>
-    <div class="panel"><div class="panel-head"><div><h2>Prämienübersicht</h2><p>Händlernummer ${dealerNumber}</p></div><select id="claim-filter"><option value="all">Alle Status</option><option value="open">Offen</option><option value="claimed">Eingefordert</option><option value="partial">Teilzahlung</option><option value="paid">Erhalten</option></select></div><div id="claim-results">${claimTable(claims)}</div></div>`;
+  screen.innerHTML=`<div class="intro"><div><h2>Husqvarna-Eintauschprämien</h2><p>Husqvarna erstattet 50 % der Kunden-Eintauschprämie inkl. MwSt. Einforderung und Zahlungseingang separat verfolgen.</p></div><div class="amount-large">${amt(outstanding.reduce((a,c)=>a+openBalance(c),0))}<small>Noch offen</small></div></div>
+    <div class="panel"><div class="panel-head"><div><h2>Prämienübersicht</h2><p>Händlernummer ${dealerNumber}</p></div><label>Seriennummer suchen<input type="search" id="claim-search" placeholder="Verkauftes Gerät oder Eintauschgerät"></label><select id="claim-filter" aria-label="Prämienstatus"><option value="all">Alle Status</option><option value="open">Offen</option><option value="claimed">Eingefordert</option><option value="partial">Teilzahlung</option><option value="paid">Erhalten</option></select></div><div id="claim-results">${claimTable(claims)}</div></div>`;
 }
 const dealerNumber='226327';
 function soldModel(machine, rawText=''){
@@ -126,11 +127,19 @@ async function deviceForm(claim,invoice){
   return '<label>Händlernummer<input readonly value="'+dealerNumber+'"></label>'+
     Object.entries(deviceLabels).map(([key,label])=>'<label>'+label+'<input name="'+key+'" value="'+esc(values[key])+'"></label>').join('');
 }
+function filterClaims(){
+  const normalize=value=>String(value??'').toLowerCase().replace(/[\s-]/g,'');
+  const serial=normalize($('#claim-search').value);
+  const state=$('#claim-filter').value;
+  const matches=claims.filter(c=>(state==='all'||c.status===state)&&
+    (!serial||[c.sold_serial,c.trade_serial].some(value=>normalize(value).includes(serial))));
+  $('#claim-results').innerHTML=matches.length||!claims.length?claimTable(matches):empty('Keine passende Prämie gefunden');
+}
 function claimTable(records){
   if(!records.length)return empty('Noch keine Husqvarna-Prämien erfasst');
   return `<div class="table-scroll"><table><thead><tr><th>Rechnung / Kunde</th><th>Verkauftes Gerät</th><th>Eintauschgerät</th><th class="right">Kundenprämie</th><th class="right">Rückforderung (50 %)</th><th class="right">Erhalten</th><th>Datum eingefordert</th><th>Status</th><th>Aktion</th></tr></thead><tbody>${records.map(c=>{
     const i=invoices.find(x=>x.id===c.invoice_id);
-    return `<tr><td><strong>#${esc(i?.number||'—')}</strong><small>${esc(i?.customer_name||'—')}</small></td><td>${esc(c.sold_model??(soldModel(i?.machine)||'—'))}<small>Seriennr. ${esc(c.sold_serial||'—')}</small></td><td>${esc(c.trade_brand||'—')}<small>Seriennr. ${esc(c.trade_serial||'—')}</small></td><td class="right numeric">${c.customer_premium_gross_cents==null?'—':amt(c.customer_premium_gross_cents)}</td><td class="right numeric">${amt(c.claimed_amount_cents)}</td><td class="right numeric">${amt(c.received_amount_cents||0)}</td><td>${displayDate(c.claimed_on)}</td><td><span class="pill ${statusClass(c.status)}">${status(c.status)}</span></td><td>${c.status==='open'?`<button class="btn small secondary" data-claim-request="${c.id}">Einforderung erfassen</button>`:c.status==='paid'?`<button class="text-btn" data-claim-history="${c.id}">Verlauf</button>`:`<button class="btn small secondary" data-claim-paid="${c.id}">Zahlung erfassen</button> <button class="text-btn" data-claim-history="${c.id}">Verlauf</button>`} <button class="text-btn" data-claim-devices="${c.id}">Gerätedaten</button></td></tr>`;
+    return `<tr><td><strong>#${esc(i?.number||'—')}</strong><small>${esc(i?.customer_name||'—')}</small></td><td>${esc(c.sold_model??(soldModel(i?.machine)||'—'))}<small>Seriennr. ${esc(c.sold_serial||'—')}</small></td><td>${esc(c.trade_brand||'—')}<small>Seriennr. ${esc(c.trade_serial||'—')}</small></td><td class="right numeric">${c.customer_premium_gross_cents==null?'—':amt(c.customer_premium_gross_cents)}</td><td class="right numeric">${amt(c.claimed_amount_cents)}</td><td class="right numeric">${amt(c.received_amount_cents||0)}${c.written_off_cents?`<small>Differenz ausgebucht: ${amt(c.written_off_cents)}</small>`:''}</td><td>${displayDate(c.claimed_on)}</td><td><span class="pill ${statusClass(c.status)}">${status(c.status)}</span></td><td>${c.status==='open'?`<button class="btn small secondary" data-claim-request="${c.id}">Einforderung erfassen</button>`:c.status==='paid'?`<button class="text-btn" data-claim-history="${c.id}">Verlauf</button>`:`<button class="btn small secondary" data-claim-paid="${c.id}">Zahlung erfassen</button> <button class="text-btn" data-claim-history="${c.id}">Verlauf</button>`} <button class="text-btn" data-claim-devices="${c.id}">Gerätedaten</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 function renderCreate(){
@@ -363,14 +372,15 @@ async function recordClaim(id,mode){
     if(r.error)throw r.error;
     if(request)await appendEvent(id,'claimed',{previous_status:claim.status,date:val.date,reference:val.reference||''});
   }else{
-    const val=await ask({title:'Zahlung von Husqvarna erfassen',confirm:'Zahlung verbuchen',body:`<p>Bitte kumulativ den bisher effektiv erhaltenen Betrag erfassen. Volle Rückerstattung: <strong>${amt(claim.claimed_amount_cents)}</strong> (50 % der Kundenprämie).</p><label>Insgesamt erhalten (CHF)<input name="received" inputmode="decimal" value="${((claim.received_amount_cents||0)/100).toFixed(2)}" required></label><label>Datum Zahlungseingang<input type="date" name="date" value="${swissDate()}" required></label><label>Bemerkung<input name="note" placeholder="Zahlung / Differenz (optional)"></label>`});
+    const val=await ask({title:'Zahlung von Husqvarna erfassen',confirm:'Zahlung verbuchen',body:`<p>Bitte kumulativ den bisher effektiv erhaltenen Betrag erfassen. Volle Rückerstattung: <strong>${amt(claim.claimed_amount_cents)}</strong> (50 % der Kundenprämie).</p><label>Insgesamt erhalten (CHF)<input name="received" inputmode="decimal" value="${((claim.received_amount_cents||0)/100).toFixed(2)}" required></label><label>Abschluss<select name="settlement"><option value="partial">Restbetrag offen lassen</option><option value="final">Endgültig abschliessen und Restbetrag ausbuchen</option></select></label><label>Datum Zahlungseingang<input type="date" name="date" value="${swissDate()}" required></label><label>Bemerkung<input name="note" placeholder="Zahlung / Differenz (optional)"></label>`});
     if(!val)return;
     const received=parseMoney(val.received);
     if(received<0||received>claim.claimed_amount_cents)throw new Error('Zahlung muss zwischen CHF 0.00 und eingefordertem Betrag liegen.');
-    const next=received===claim.claimed_amount_cents?'paid':'partial';
-    const r=await supabase.from('lgt_claims').update({received_amount_cents:received,received_on:val.date,status:next,note:val.note||null}).eq('id',id);
+    const r=await supabase.rpc('lgt_record_payment',{
+      p_id:id,p_previous_status:claim.status,p_previous_received:claim.received_amount_cents,
+      p_received:received,p_date:val.date,p_final:val.settlement==='final',p_note:val.note||''
+    });
     if(r.error)throw r.error;
-    await appendEvent(id,next,{previous_status:claim.status,received_amount_cents:received,date:val.date,note:val.note||''});
   }
   await reloadRecords();render();alertBox(mode==='devices'?'Gerätedaten gespeichert.':'Prämienstatus gespeichert.','success');
 }
@@ -417,13 +427,14 @@ document.addEventListener('change',async e=>{
   if(['invoice-date','trade-gross','customer-name','customer-number','machine','premium-gross'].includes(e.target.id)){
     resetPreview();if(analysis)$('#calc-panel').innerHTML=renderCalculation();if(e.target.id==='customer-number')refreshCustomer();return;
   }
-  if(e.target.id==='claim-filter'){$('#claim-results').innerHTML=claimTable(e.target.value==='all'?claims:claims.filter(c=>c.status===e.target.value));}
+  if(e.target.id==='claim-filter')filterClaims();
 });
 document.addEventListener('input',e=>{
   if(e.target.id==='premium-gross'||e.target.id==='archived-premium-gross'){
     const out=$(e.target.id==='premium-gross'?'#refund-display':'#archived-refund-display');
     if(out){let display='—';try{display=amt(husqvarnaRefund(parseMoney(e.target.value||'0.00')));}catch{}if(out.tagName==='INPUT')out.value=display;else out.textContent=display;}
   }
+  if(e.target.id==='claim-search')filterClaims();
   if(e.target.id==='invoice-search'){const q=e.target.value.toLocaleLowerCase('de-CH');$('#invoice-results').innerHTML=invoiceTable(invoices.filter(i=>[i.number,i.customer_name,i.machine,i.customer_number].some(v=>String(v||'').toLocaleLowerCase('de-CH').includes(q))));}
 });
 initialize();
